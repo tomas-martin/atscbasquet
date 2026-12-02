@@ -8,10 +8,20 @@ import {
   Ticket, ArrowLeft, Search, Check, Send,
   Gift, Trophy, Sparkles, Dices, RotateCcw, Volume2, VolumeX,
   Copy, Trash2, Award, ChevronDown, ChevronUp,
-  Printer, FileText, Share2, Download, Filter, X
+  Printer, FileText, Share2, Download, Filter, X,
+  ExternalLink, Monitor, Plus, Upload
 } from 'lucide-react'
 import { supabase } from './lib/supabase'
 import { sendTicketsEmail } from './lib/email'
+import {
+  type RafflePrize,
+  loadLocalRaffleState,
+  saveLocalRaffleState,
+  fetchRemoteRaffleState,
+  pushRemoteRaffleState,
+  subscribeRaffleSync,
+  compressImageToDataUrl,
+} from './lib/raffle'
 import {
   type OrderConfirmation,
   type IssuedTicket,
@@ -78,9 +88,11 @@ export interface WinnerRecord {
 
 export default function AdminPage({
   onBack,
+  onOpenSorteo,
   logoUrl
 }: {
   onBack?: () => void
+  onOpenSorteo?: () => void
   logoUrl?: string | null
 }) {
   const clubLogo = logoUrl || (import.meta.env.VITE_CLUB_LOGO_URL as string) || null
@@ -152,12 +164,98 @@ export default function AdminPage({
     }
   })
 
-  // Sincronizar en localStorage
+  // Sincronizar en localStorage + BroadcastChannel + Supabase
   useEffect(() => {
-    try {
-      localStorage.setItem('atsc_physical_raffle_v1', JSON.stringify(physicalConfig))
-    } catch { }
+    saveLocalRaffleState({ physicalConfig })
+    pushRemoteRaffleState({ physicalConfig })
   }, [physicalConfig])
+
+  // ── Gestión de Premios del Sorteo ──
+  const [prizes, setPrizes] = useState<RafflePrize[]>(() => loadLocalRaffleState().prizes)
+  const [newPrizeTitle, setNewPrizeTitle] = useState('')
+  const [newPrizeSponsor, setNewPrizeSponsor] = useState('')
+  const [newPrizeImage, setNewPrizeImage] = useState<string>('')
+  const [newPrizeCats, setNewPrizeCats] = useState<string[]>([])
+  const [newPrizeRoles, setNewPrizeRoles] = useState<Array<'acompanante' | 'jugador' | 'fisica'>>(['acompanante', 'fisica'])
+  const [uploadingPrizeImg, setUploadingPrizeImg] = useState(false)
+
+  useEffect(() => {
+    fetchRemoteRaffleState().then(remote => {
+      if (!remote) return
+      if (remote.prizes && remote.prizes.length > 0) {
+        setPrizes(remote.prizes)
+        saveLocalRaffleState({ prizes: remote.prizes })
+      }
+      if (remote.physicalConfig) {
+        setPhysicalConfig(remote.physicalConfig)
+        saveLocalRaffleState({ physicalConfig: remote.physicalConfig })
+      }
+    })
+    return subscribeRaffleSync(partial => {
+      if (partial.prizes !== undefined) setPrizes(partial.prizes)
+      if (partial.physicalConfig !== undefined) setPhysicalConfig(partial.physicalConfig)
+      if (partial.winnersHistory !== undefined) setWinnersHistory(partial.winnersHistory)
+    })
+  }, [])
+
+  const updatePrizes = (nextPrizes: RafflePrize[]) => {
+    setPrizes(nextPrizes)
+    saveLocalRaffleState({ prizes: nextPrizes })
+    pushRemoteRaffleState({ prizes: nextPrizes })
+  }
+
+  const handlePrizeImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    setUploadingPrizeImg(true)
+    try {
+      const dataUrl = await compressImageToDataUrl(file, 720)
+      setNewPrizeImage(dataUrl)
+    } catch {
+      setActionFeedback({ message: 'No se pudo procesar la imagen del premio.', success: false })
+    } finally {
+      setUploadingPrizeImg(false)
+      e.target.value = ''
+    }
+  }
+
+  const handleAddPrize = (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!newPrizeTitle.trim()) return
+    const item: RafflePrize = {
+      id: `prize-${Date.now()}`,
+      title: newPrizeTitle.trim(),
+      sponsor: newPrizeSponsor.trim() || undefined,
+      imageUrl: newPrizeImage || undefined,
+      categories: newPrizeCats.length > 0 ? newPrizeCats : undefined,
+      roles: newPrizeRoles.length > 0 ? newPrizeRoles : undefined,
+      winner: null,
+      createdAt: Date.now(),
+    }
+    updatePrizes([...prizes, item])
+    setNewPrizeTitle('')
+    setNewPrizeSponsor('')
+    setNewPrizeImage('')
+    setNewPrizeCats([])
+    setNewPrizeRoles(['acompanante', 'fisica'])
+    setActionFeedback({ message: `Premio "${item.title}" agregado al sorteo.`, success: true })
+  }
+
+  const handleDeletePrize = (id: string) => {
+    updatePrizes(prizes.filter(p => p.id !== id))
+  }
+
+  const handleResetPrizeWinner = (id: string) => {
+    updatePrizes(prizes.map(p => (p.id === id ? { ...p, winner: null } : p)))
+  }
+
+  const toggleNewPrizeCat = (cat: string) => {
+    setNewPrizeCats(prev => (prev.includes(cat) ? prev.filter(c => c !== cat) : [...prev, cat]))
+  }
+
+  const toggleNewPrizeRole = (role: 'acompanante' | 'jugador' | 'fisica') => {
+    setNewPrizeRoles(prev => (prev.includes(role) ? prev.filter(r => r !== role) : [...prev, role]))
+  }
 
   const physicalTotalLot = Math.max(0, physicalConfig.endNumber - physicalConfig.startNumber + 1)
 
@@ -2719,6 +2817,322 @@ export default function AdminPage({
          ══════════════════════════════════════════════════════════════ */}
       {userRole === 'superuser' && activeTab === 'sorteo' && (
         <section className="sorteo-section animate-fade">
+          {/* ── Banner de Proyección Separada (/sorteo) ── */}
+          <div style={{
+            background: 'linear-gradient(135deg, #0d1d34 0%, #151226 100%)',
+            border: '1px solid rgba(251, 191, 36, 0.45)',
+            borderRadius: '14px',
+            padding: '22px 24px',
+            marginBottom: '22px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '16px',
+            boxShadow: '0 10px 30px rgba(0,0,0,0.4)'
+          }}>
+            <div style={{ maxWidth: '620px' }}>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', background: 'rgba(251, 191, 36, 0.16)', color: '#fbbf24', fontSize: '11px', fontWeight: 800, padding: '4px 10px', borderRadius: '20px', marginBottom: '8px', letterSpacing: '0.6px' }}>
+                <Monitor size={13} /> MODO PROYECTOR / PANTALLA GIGANTE
+              </div>
+              <h2 style={{ margin: '0 0 6px', fontSize: '21px', color: '#ffffff', fontFamily: 'Oswald, sans-serif' }}>
+                Pantalla Separada para Proyectar en la Cena (/sorteo)
+              </h2>
+              <p style={{ margin: 0, fontSize: '13px', color: '#94a3b8', lineHeight: 1.5 }}>
+                Abrí la pantalla exclusiva del sorteo para conectarla al proyector o TV. Muestra los premios con foto, permite combinar múltiples categorías, jugadoras, acompañantes y el talonario físico sin mostrar datos administrativos.
+              </p>
+            </div>
+            <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() => window.open('/sorteo', '_blank', 'noopener,noreferrer')}
+                style={{
+                  display: 'inline-flex', alignItems: 'center', gap: '8px',
+                  background: 'linear-gradient(135deg, #d92736, #b01826)', color: '#ffffff',
+                  border: 'none', borderRadius: '10px', padding: '12px 20px',
+                  fontSize: '14px', fontWeight: 700, cursor: 'pointer',
+                  boxShadow: '0 6px 20px rgba(217, 39, 54, 0.35)'
+                }}
+              >
+                <ExternalLink size={16} /> Abrir Proyector (Nueva Pestaña)
+              </button>
+              {onOpenSorteo && (
+                <button
+                  type="button"
+                  onClick={onOpenSorteo}
+                  className="btn-dash-outline"
+                  style={{ padding: '12px 18px', fontSize: '13.5px', borderColor: 'rgba(251,191,36,0.45)', color: '#fbbf24' }}
+                >
+                  <Monitor size={16} /> Ir a /sorteo aquí
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* ── Gestor de Premios para el Sorteo ── */}
+          <div style={{
+            background: '#0b1626',
+            border: '1px solid #1c3252',
+            borderRadius: '14px',
+            padding: '24px',
+            marginBottom: '24px',
+            boxShadow: '0 8px 30px rgba(0,0,0,0.35)'
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px', marginBottom: '18px', borderBottom: '1px solid #1c3252', paddingBottom: '14px' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '19px', color: '#ffffff', display: 'flex', alignItems: 'center', gap: '8px', fontFamily: 'Oswald, sans-serif' }}>
+                  <Gift size={20} color="#fbbf24" /> Premios Cargados para la Cena ({prizes.length})
+                </h3>
+                <p style={{ margin: '4px 0 0', fontSize: '12.5px', color: '#8a9ab5' }}>
+                  Subí los premios con foto, sponsor y opcionalmente predefiní qué categorías o roles participan por cada premio.
+                </p>
+              </div>
+            </div>
+
+            {/* Formulario para agregar nuevo premio */}
+            <form onSubmit={handleAddPrize} style={{
+              background: 'rgba(6, 13, 24, 0.65)',
+              border: '1px solid #172b47',
+              borderRadius: '12px',
+              padding: '18px',
+              marginBottom: '20px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '14px'
+            }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px' }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#cbd5e1', marginBottom: '5px' }}>
+                    Nombre del Premio *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Ej: Camiseta Oficial ATSC / Pelota Molten"
+                    value={newPrizeTitle}
+                    onChange={e => setNewPrizeTitle(e.target.value)}
+                    style={{ width: '100%', padding: '10px 12px', borderRadius: '8px', border: '1px solid #233c61', background: '#091423', color: '#fff', fontSize: '13.5px' }}
+                  />
+                </div>
+
+                <div>
+                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#cbd5e1', marginBottom: '5px' }}>
+                    Descripción / Sponsor (Opcional)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Ej: Gentileza Familia Pérez · Talle M"
+                    value={newPrizeSponsor}
+                    onChange={e => setNewPrizeSponsor(e.target.value)}
+                    style={{ width: '100%', padding: '10px 12px', borderRadius: '8px', border: '1px solid #233c61', background: '#091423', color: '#fff', fontSize: '13.5px' }}
+                  />
+                </div>
+
+                <div>
+                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#cbd5e1', marginBottom: '5px' }}>
+                    Foto del Premio (Opcional)
+                  </label>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <label style={{
+                      display: 'inline-flex', alignItems: 'center', gap: '6px',
+                      padding: '9px 14px', borderRadius: '8px', cursor: 'pointer',
+                      background: 'rgba(0, 210, 180, 0.14)', border: '1px solid rgba(0, 210, 180, 0.4)',
+                      color: '#00d2b4', fontSize: '12.5px', fontWeight: 700
+                    }}>
+                      <Upload size={14} /> {uploadingPrizeImg ? 'Procesando...' : (newPrizeImage ? 'Cambiar foto' : 'Subir foto')}
+                      <input type="file" accept="image/*" onChange={handlePrizeImageUpload} style={{ display: 'none' }} />
+                    </label>
+                    {newPrizeImage && (
+                      <>
+                        <img src={newPrizeImage} alt="Preview" style={{ width: '38px', height: '38px', objectFit: 'cover', borderRadius: '6px', border: '1px solid #2e4a75' }} />
+                        <button
+                          type="button"
+                          onClick={() => setNewPrizeImage('')}
+                          style={{ background: 'rgba(217,39,54,0.18)', border: 'none', color: '#ff8a93', borderRadius: '6px', padding: '6px', cursor: 'pointer' }}
+                          title="Quitar imagen"
+                        >
+                          <X size={14} />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Pre-selección opcional de roles y categorías para este premio */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', paddingTop: '6px', borderTop: '1px solid rgba(255,255,255,0.06)' }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' }}>
+                  <span style={{ fontSize: '11.5px', color: '#8a9ab5', fontWeight: 700 }}>Participan (por defecto):</span>
+                  <button
+                    type="button"
+                    onClick={() => toggleNewPrizeRole('acompanante')}
+                    style={{
+                      padding: '4px 10px', borderRadius: '16px', fontSize: '11.5px', fontWeight: 700, cursor: 'pointer',
+                      border: newPrizeRoles.includes('acompanante') ? '1px solid #d92736' : '1px solid #233c61',
+                      background: newPrizeRoles.includes('acompanante') ? 'rgba(217,39,54,0.2)' : 'transparent',
+                      color: newPrizeRoles.includes('acompanante') ? '#fff' : '#8a9ab5'
+                    }}
+                  >
+                    🎟️ Acompañantes
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleNewPrizeRole('jugador')}
+                    style={{
+                      padding: '4px 10px', borderRadius: '16px', fontSize: '11.5px', fontWeight: 700, cursor: 'pointer',
+                      border: newPrizeRoles.includes('jugador') ? '1px solid #00d2b4' : '1px solid #233c61',
+                      background: newPrizeRoles.includes('jugador') ? 'rgba(0,210,180,0.2)' : 'transparent',
+                      color: newPrizeRoles.includes('jugador') ? '#00d2b4' : '#8a9ab5'
+                    }}
+                  >
+                    🏀 Jugadoras/Profes
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleNewPrizeRole('fisica')}
+                    style={{
+                      padding: '4px 10px', borderRadius: '16px', fontSize: '11.5px', fontWeight: 700, cursor: 'pointer',
+                      border: newPrizeRoles.includes('fisica') ? '1px solid #fbbf24' : '1px solid #233c61',
+                      background: newPrizeRoles.includes('fisica') ? 'rgba(251,191,36,0.2)' : 'transparent',
+                      color: newPrizeRoles.includes('fisica') ? '#fbbf24' : '#8a9ab5'
+                    }}
+                  >
+                    🎫 Talonario Físico
+                  </button>
+                </div>
+
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' }}>
+                  <span style={{ fontSize: '11.5px', color: '#8a9ab5', fontWeight: 700 }}>Categorías:</span>
+                  <button
+                    type="button"
+                    onClick={() => setNewPrizeCats([])}
+                    style={{
+                      padding: '3px 9px', borderRadius: '14px', fontSize: '11px', fontWeight: 700, cursor: 'pointer',
+                      border: newPrizeCats.length === 0 ? '1px solid #fbbf24' : '1px solid #233c61',
+                      background: newPrizeCats.length === 0 ? 'rgba(251,191,36,0.2)' : 'transparent',
+                      color: newPrizeCats.length === 0 ? '#fbbf24' : '#8a9ab5'
+                    }}
+                  >
+                    🌐 Todas
+                  </button>
+                  {CATEGORIES.map(cat => {
+                    const active = newPrizeCats.includes(cat)
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => toggleNewPrizeCat(cat)}
+                        style={{
+                          padding: '3px 9px', borderRadius: '14px', fontSize: '11px', fontWeight: 600, cursor: 'pointer',
+                          border: active ? '1px solid #fbbf24' : '1px solid #233c61',
+                          background: active ? 'rgba(251,191,36,0.2)' : 'transparent',
+                          color: active ? '#fbbf24' : '#94a3b8'
+                        }}
+                      >
+                        {cat}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                <button
+                  type="submit"
+                  disabled={!newPrizeTitle.trim() || uploadingPrizeImg}
+                  style={{
+                    display: 'inline-flex', alignItems: 'center', gap: '7px',
+                    background: '#00d2b4', color: '#03191d', border: 'none',
+                    borderRadius: '8px', padding: '10px 18px', fontSize: '13px', fontWeight: 800, cursor: 'pointer'
+                  }}
+                >
+                  <Plus size={16} /> Agregar Premio al Sorteo
+                </button>
+              </div>
+            </form>
+
+            {/* Lista de premios cargados */}
+            {prizes.length === 0 ? (
+              <div style={{ textAlign: 'center', padding: '24px', color: '#64748b', fontSize: '13.5px', border: '1px dashed #1e3556', borderRadius: '10px' }}>
+                Todavía no cargaste premios. Agregá el primero arriba para que aparezca en la pantalla de proyección.
+              </div>
+            ) : (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '14px' }}>
+                {prizes.map((prize, idx) => (
+                  <div key={prize.id} style={{
+                    background: '#08111f',
+                    border: prize.winner ? '1px solid rgba(16, 185, 129, 0.45)' : '1px solid #1b3152',
+                    borderRadius: '12px',
+                    overflow: 'hidden',
+                    display: 'flex',
+                    flexDirection: 'column'
+                  }}>
+                    <div style={{ height: '130px', background: '#0e1d33', position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                      {prize.imageUrl ? (
+                        <img src={prize.imageUrl} alt={prize.title} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                      ) : (
+                        <Gift size={42} color="#fbbf24" style={{ opacity: 0.7 }} />
+                      )}
+                      <span style={{ position: 'absolute', top: '8px', left: '8px', background: 'rgba(0,0,0,0.65)', color: '#fff', fontSize: '11px', fontWeight: 800, padding: '3px 8px', borderRadius: '6px' }}>
+                        #{idx + 1}
+                      </span>
+                      <span style={{
+                        position: 'absolute', top: '8px', right: '8px',
+                        background: prize.winner ? 'rgba(16,185,129,0.9)' : 'rgba(251,191,36,0.9)',
+                        color: '#061214', fontSize: '10.5px', fontWeight: 800, padding: '3px 8px', borderRadius: '6px'
+                      }}>
+                        {prize.winner ? '🏆 SORTEADO' : '⏳ PENDIENTE'}
+                      </span>
+                    </div>
+
+                    <div style={{ padding: '12px 14px', flex: 1, display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                      <strong style={{ color: '#fff', fontSize: '15px' }}>{prize.title}</strong>
+                      {prize.sponsor && <span style={{ color: '#94a3b8', fontSize: '12px' }}>{prize.sponsor}</span>}
+
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '2px' }}>
+                        <span style={{ fontSize: '10.5px', background: 'rgba(255,255,255,0.06)', color: '#cbd5e1', padding: '2px 7px', borderRadius: '4px' }}>
+                          {prize.categories && prize.categories.length > 0 ? prize.categories.join(', ') : 'Todas las categorías'}
+                        </span>
+                        {prize.roles && prize.roles.length > 0 && (
+                          <span style={{ fontSize: '10.5px', background: 'rgba(0,210,180,0.1)', color: '#00d2b4', padding: '2px 7px', borderRadius: '4px' }}>
+                            {prize.roles.map(r => r === 'jugador' ? '🏀 Jugadoras' : r === 'fisica' ? '🎫 Físicas' : '🎟️ Acomp.').join(' · ')}
+                          </span>
+                        )}
+                      </div>
+
+                      {prize.winner && (
+                        <div style={{ marginTop: '4px', padding: '7px 9px', borderRadius: '6px', background: 'rgba(16,185,129,0.12)', border: '1px solid rgba(16,185,129,0.3)', fontSize: '11.5px', color: '#6ee7b7' }}>
+                          Ganador: <b>{prize.winner.attendeeName}</b> ({prize.winner.ticketNumber === 'JUGADOR' ? '🏀' : `#${prize.winner.ticketNumber}`})
+                        </div>
+                      )}
+
+                      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '6px', marginTop: 'auto', paddingTop: '8px' }}>
+                        {prize.winner && (
+                          <button
+                            type="button"
+                            onClick={() => handleResetPrizeWinner(prize.id)}
+                            style={{ background: 'rgba(251,191,36,0.12)', border: '1px solid rgba(251,191,36,0.35)', color: '#fbbf24', fontSize: '11px', fontWeight: 700, padding: '5px 9px', borderRadius: '6px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                            title="Volver a dejar este premio pendiente"
+                          >
+                            <RotateCcw size={12} /> Liberar
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleDeletePrize(prize.id)}
+                          style={{ background: 'rgba(217,39,54,0.12)', border: '1px solid rgba(217,39,54,0.35)', color: '#ff8a93', fontSize: '11px', fontWeight: 700, padding: '5px 9px', borderRadius: '6px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                          title="Eliminar premio"
+                        >
+                          <Trash2 size={12} /> Eliminar
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
           <div className="sorteo-hero-card">
             <div className="sorteo-badge-pill">
               <Sparkles size={14} /> Sorteo Oficial · Andes Talleres Sport Club

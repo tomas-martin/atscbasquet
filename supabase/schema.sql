@@ -87,11 +87,28 @@ create policy "tickets_select_policy" on public.tickets
 create policy "tickets_update_policy" on public.tickets
   for update using (true);
 
+-- Estado compartido del sorteo (premios, talonario físico e historial de ganadores)
+create table if not exists public.raffle_state (
+  id text primary key default 'default',
+  prizes jsonb not null default '[]'::jsonb,
+  physical_config jsonb not null default '{"startNumber":1000,"endNumber":1100,"soldCount":0}'::jsonb,
+  winners_history jsonb not null default '[]'::jsonb,
+  updated_at timestamptz not null default now()
+);
+
+insert into public.raffle_state (id) values ('default') on conflict (id) do nothing;
+
+alter table public.raffle_state enable row level security;
+create policy "raffle_state_select_policy" on public.raffle_state for select using (true);
+create policy "raffle_state_insert_policy" on public.raffle_state for insert with check (true);
+create policy "raffle_state_update_policy" on public.raffle_state for update using (true);
+
 -- Permisos de acceso para anon y authenticated
 grant usage on schema public to anon, authenticated;
 grant select, update on public.event_config to anon, authenticated;
 grant select, insert, update on public.orders to anon, authenticated;
 grant select, insert, update on public.tickets to anon, authenticated;
+grant select, insert, update on public.raffle_state to anon, authenticated;
 grant usage, select on all sequences in schema public to anon, authenticated;
 
 

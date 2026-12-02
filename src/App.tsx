@@ -11,6 +11,7 @@ import confetti from 'canvas-confetti'
 import { supabase } from './lib/supabase'
 import { sendTicketsEmail } from './lib/email'
 import AdminPage from './AdminPage'
+import SorteoPage from './SorteoPage'
 import ClubLogo from './ClubLogo'
 import {
   type BuyerDetails,
@@ -47,10 +48,15 @@ function App() {
   const [showAdmin, setShowAdmin] = useState(
     typeof window !== 'undefined' && window.location.pathname === '/admin'
   )
+  const [showSorteo, setShowSorteo] = useState(
+    typeof window !== 'undefined' && window.location.pathname === '/sorteo'
+  )
 
   useEffect(() => {
     const handlePopState = () => {
-      setShowAdmin(window.location.pathname === '/admin')
+      const path = window.location.pathname
+      setShowAdmin(path === '/admin')
+      setShowSorteo(path === '/sorteo')
     }
     window.addEventListener('popstate', handlePopState)
     return () => window.removeEventListener('popstate', handlePopState)
@@ -58,14 +64,25 @@ function App() {
 
   const handleOpenAdmin = () => {
     setShowAdmin(true)
+    setShowSorteo(false)
     if (typeof window !== 'undefined') {
       window.history.pushState({}, '', '/admin')
       window.scrollTo({ top: 0, behavior: 'instant' })
     }
   }
 
+  const handleOpenSorteo = () => {
+    setShowSorteo(true)
+    setShowAdmin(false)
+    if (typeof window !== 'undefined') {
+      window.history.pushState({}, '', '/sorteo')
+      window.scrollTo({ top: 0, behavior: 'instant' })
+    }
+  }
+
   const handleCloseAdmin = () => {
     setShowAdmin(false)
+    setShowSorteo(false)
     if (typeof window !== 'undefined') {
       window.history.pushState({}, '', '/')
       window.scrollTo({ top: 0, behavior: 'instant' })
@@ -676,8 +693,18 @@ function App() {
     return `https://wa.me/${WHATSAPP_PHONE}?text=${encodeURIComponent(msg)}`
   }
 
+  if (showSorteo) {
+    return (
+      <SorteoPage
+        logoUrl={logoUrl}
+        onBackToAdmin={handleOpenAdmin}
+        onBackToSite={handleCloseAdmin}
+      />
+    )
+  }
+
   if (showAdmin) {
-    return <AdminPage logoUrl={logoUrl} onBack={handleCloseAdmin} />
+    return <AdminPage logoUrl={logoUrl} onBack={handleCloseAdmin} onOpenSorteo={handleOpenSorteo} />
   }
 
   return (
