@@ -164,10 +164,14 @@ export default function AdminPage({
     }
   })
 
-  // Sincronizar en localStorage + BroadcastChannel + Supabase
+  const remoteHydratedRef = useRef(false)
+
+  // Sincronizar en localStorage + BroadcastChannel + Supabase (solo después de hidratar desde Supabase)
   useEffect(() => {
     saveLocalRaffleState({ physicalConfig })
-    pushRemoteRaffleState({ physicalConfig })
+    if (remoteHydratedRef.current) {
+      pushRemoteRaffleState({ physicalConfig })
+    }
   }, [physicalConfig])
 
   // ── Gestión de Premios del Sorteo ──
@@ -180,21 +184,25 @@ export default function AdminPage({
   const [uploadingPrizeImg, setUploadingPrizeImg] = useState(false)
 
   useEffect(() => {
-    fetchRemoteRaffleState().then(remote => {
-      if (!remote) return
-      if (remote.prizes && remote.prizes.length > 0) {
-        setPrizes(remote.prizes)
-        saveLocalRaffleState({ prizes: remote.prizes })
-      }
-      if (remote.physicalConfig) {
-        setPhysicalConfig(remote.physicalConfig)
-        saveLocalRaffleState({ physicalConfig: remote.physicalConfig })
-      }
-      if (remote.winnersHistory && remote.winnersHistory.length > 0) {
-        setWinnersHistory(remote.winnersHistory)
-        saveLocalRaffleState({ winnersHistory: remote.winnersHistory })
-      }
-    })
+    fetchRemoteRaffleState()
+      .then(remote => {
+        if (!remote) return
+        if (remote.prizes && remote.prizes.length > 0) {
+          setPrizes(remote.prizes)
+          saveLocalRaffleState({ prizes: remote.prizes })
+        }
+        if (remote.physicalConfig) {
+          setPhysicalConfig(remote.physicalConfig)
+          saveLocalRaffleState({ physicalConfig: remote.physicalConfig })
+        }
+        if (remote.winnersHistory && remote.winnersHistory.length > 0) {
+          setWinnersHistory(remote.winnersHistory)
+          saveLocalRaffleState({ winnersHistory: remote.winnersHistory })
+        }
+      })
+      .finally(() => {
+        remoteHydratedRef.current = true
+      })
     return subscribeRaffleSync(partial => {
       if (partial.prizes !== undefined) setPrizes(partial.prizes)
       if (partial.physicalConfig !== undefined) setPhysicalConfig(partial.physicalConfig)
@@ -652,10 +660,12 @@ export default function AdminPage({
     }
   })
 
-  // Sincronizar historial con localStorage + BroadcastChannel + Supabase
+  // Sincronizar historial con localStorage + BroadcastChannel + Supabase (solo después de hidratar)
   useEffect(() => {
     saveLocalRaffleState({ winnersHistory })
-    pushRemoteRaffleState({ winnersHistory })
+    if (remoteHydratedRef.current) {
+      pushRemoteRaffleState({ winnersHistory })
+    }
   }, [winnersHistory])
 
   // Participantes para sorteo (acompañantes y jugadores online + entradas físicas del talonario)

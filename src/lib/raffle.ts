@@ -271,17 +271,57 @@ export function saveLocalRaffleState(partial: Partial<RaffleStateData>) {
 export async function fetchRemoteRaffleState(): Promise<Partial<RaffleStateData> | null> {
   if (!supabase) return null
   try {
-    const { data, error } = await supabase
-      .from('raffle_state')
-      .select('prizes, physical_config, winners_history')
-      .eq('id', 'default')
-      .maybeSingle()
+    const [stateRes, prizesRes] = await Promise.all([
+      supabase
+        .from('raffle_state')
+        .select('physical_config, winners_history')
+        .eq('id', 'default')
+        .maybeSingle(),
+      supabase
+        .from('raffle_prizes')
+        .select('*')
+        .order('created_at', { ascending: true }),
+    ])
 
-    if (error || !data) return null
+    const prizes: RafflePrize[] | undefined =
+      !prizesRes.error && Array.isArray(prizesRes.data)
+        ? prizesRes.data.map((row: any) => ({
+            id: String(row.id),
+            title: String(row.title || ''),
+            sponsor: row.description || undefined,
+            imageUrl: row.image_url || undefined,
+            categories:
+              Array.isArray(row.default_categories) && row.default_categories.length > 0
+                ? row.default_categories
+                : undefined,
+            roles:
+              typeof row.default_role === 'string' && row.default_role.trim()
+                ? (row.default_role.split(',').filter(Boolean) as Array<'acompanante' | 'jugador' | 'fisica'>)
+                : undefined,
+            winner: row.drawn
+              ? {
+                  ticketId: '',
+                  ticketNumber: row.winner_ticket || '',
+                  attendeeName: row.winner_name || '',
+                  category: '',
+                  role: 'acompanante',
+                  timestamp: Date.now(),
+                }
+              : null,
+            createdAt: row.created_at ? new Date(row.created_at).getTime() : Date.now(),
+          }))
+        : undefined
+
+    const stateData = !stateRes.error ? stateRes.data : null
+
     return {
-      prizes: Array.isArray(data.prizes) ? data.prizes : [],
-      physicalConfig: data.physical_config ? { ...DEFAULT_PHYSICAL_CONFIG, ...data.physical_config } : undefined,
-      winnersHistory: Array.isArray(data.winners_history) ? data.winners_history : [],
+      prizes,
+      physicalConfig: stateData?.physical_config
+        ? { ...DEFAULT_PHYSICAL_CONFIG, ...stateData.physical_config }
+        : undefined,
+      winnersHistory: Array.isArray(stateData?.winners_history)
+        ? stateData.winners_history
+        : undefined,
     }
   } catch {
     return null
@@ -291,17 +331,48 @@ export async function fetchRemoteRaffleState(): Promise<Partial<RaffleStateData>
 export async function pushRemoteRaffleState(partial: Partial<RaffleStateData>): Promise<void> {
   if (!supabase) return
   try {
-    const updatePayload: Record<string, any> = {
-      id: 'default',
-      updated_at: new Date().toISOString(),
-    }
-    if (partial.prizes !== undefined) updatePayload.prizes = partial.prizes
-    if (partial.physicalConfig !== undefined) updatePayload.physical_config = partial.physicalConfig
-    if (partial.winnersHistory !== undefined) updatePayload.winners_history = partial.winnersHistory
+    // 1. Sincronizar configuración física e historial de ganadores en raffle_state
+    if (partial.physicalConfig !== undefined || partial.winnersHistory !== undefined) {
+      const updatePayload: Record<string, any> = {
+        id: 'default',
+        updated_at: new Date().toISOString(),
+      }
+      if (partial.physicalConfig !== undefined) updatePayload.physical_config = partial.physicalConfig
+      if (partial.winnersHistory !== undefined) updatePayload.winners_history = partial.winnersHistory
 
-    await supabase.from('raffle_state').upsert(updatePayload, { onConflict: 'id' })
-  } catch {
-    // Si la tabla raffle_state aún no fue creada en Supabase, seguimos usando localStorage sin errores
+      await supabase.from('raffle_state').upsert(updatePayload, { onConflict: 'id' })
+    }
+
+    // 2. Sincronizar premios en la tabla raffle_prizes
+    if (partial.prizes !== undefined) {
+      const rows = partial.prizes.map(p => ({
+        id: p.id,
+        title: p.title,
+        description: p.sponsor || null,
+        image_url: p.imageUrl || null,
+        default_categories: p.categories || [],
+        default_role: p.roles && p.roles.length > 0 ? p.roles.join(',') : 'acompanante',
+        drawn: Boolean(p.winner),
+        winner_name: p.winner?.attendeeName || null,
+        winner_ticket: p.winner?.ticketNumber || null,
+      }))
+
+      if (rows.length > 0) {
+        await supabase.from('raffle_prizes').upsert(rows, { onConflict: 'id' })
+      }
+
+      // Borrar premios eliminados que ya no están en la lista
+      const { data: existingRows } = await supabase.from('raffle_prizes').select('id')
+      if (Array.isArray(existingRows)) {
+        const keepIds = new Set(partial.prizes.map(p => p.id))
+        const toDelete = existingRows.map((r: any) => r.id).filter(id => !keepIds.has(id))
+        if (toDelete.length > 0) {
+          await supabase.from('raffle_prizes').delete().in('id', toDelete)
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('Error sincronizando estado del sorteo en Supabase:', err)
   }
 }
 
