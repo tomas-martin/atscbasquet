@@ -190,6 +190,10 @@ export default function AdminPage({
         setPhysicalConfig(remote.physicalConfig)
         saveLocalRaffleState({ physicalConfig: remote.physicalConfig })
       }
+      if (remote.winnersHistory && remote.winnersHistory.length > 0) {
+        setWinnersHistory(remote.winnersHistory)
+        saveLocalRaffleState({ winnersHistory: remote.winnersHistory })
+      }
     })
     return subscribeRaffleSync(partial => {
       if (partial.prizes !== undefined) setPrizes(partial.prizes)
@@ -648,11 +652,10 @@ export default function AdminPage({
     }
   })
 
-  // Sincronizar historial con localStorage
+  // Sincronizar historial con localStorage + BroadcastChannel + Supabase
   useEffect(() => {
-    try {
-      localStorage.setItem('atsc_raffle_winners_v1', JSON.stringify(winnersHistory))
-    } catch { }
+    saveLocalRaffleState({ winnersHistory })
+    pushRemoteRaffleState({ winnersHistory })
   }, [winnersHistory])
 
   // Participantes para sorteo (acompañantes y jugadores online + entradas físicas del talonario)
