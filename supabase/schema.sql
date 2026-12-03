@@ -87,12 +87,33 @@ create policy "tickets_select_policy" on public.tickets
 create policy "tickets_update_policy" on public.tickets
   for update using (true);
 
--- Estado compartido del sorteo (premios, talonario físico e historial de ganadores)
+-- ── Premios y estado del sorteo en vivo (sincronización entre dispositivos) ──
+create table if not exists public.raffle_prizes (
+  id text primary key,
+  title text not null,
+  description text,
+  image_url text,
+  default_categories text[] not null default '{}',
+  default_role text not null default 'acompanante',
+  drawn boolean not null default false,
+  winner_name text,
+  winner_ticket text,
+  created_at timestamptz not null default now()
+);
+
+alter table public.raffle_prizes enable row level security;
+
+create policy "raffle_prizes_select_policy" on public.raffle_prizes for select using (true);
+create policy "raffle_prizes_insert_policy" on public.raffle_prizes for insert with check (true);
+create policy "raffle_prizes_update_policy" on public.raffle_prizes for update using (true);
+create policy "raffle_prizes_delete_policy" on public.raffle_prizes for delete using (true);
+
 create table if not exists public.raffle_state (
   id text primary key default 'default',
-  prizes jsonb not null default '[]'::jsonb,
-  physical_config jsonb not null default '{"startNumber":1000,"endNumber":1100,"soldCount":0}'::jsonb,
+  physical_config jsonb not null default '{"startNumber": 1000, "endNumber": 1100, "soldCount": 0}'::jsonb,
   winners_history jsonb not null default '[]'::jsonb,
+  active_prize_id text,
+  remote_control jsonb not null default '{}'::jsonb,
   updated_at timestamptz not null default now()
 );
 
@@ -108,6 +129,7 @@ grant usage on schema public to anon, authenticated;
 grant select, update on public.event_config to anon, authenticated;
 grant select, insert, update on public.orders to anon, authenticated;
 grant select, insert, update on public.tickets to anon, authenticated;
+grant select, insert, update, delete on public.raffle_prizes to anon, authenticated;
 grant select, insert, update on public.raffle_state to anon, authenticated;
 grant usage, select on all sequences in schema public to anon, authenticated;
 
