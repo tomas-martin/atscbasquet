@@ -11,7 +11,7 @@ import confetti from 'canvas-confetti'
 import { supabase } from './lib/supabase'
 import { sendTicketsEmail } from './lib/email'
 import AdminPage from './AdminPage'
-import SorteoPage from './SorteoPage'
+import RaffleProjectorPage from './RaffleProjectorPage'
 import ClubLogo from './ClubLogo'
 import {
   type BuyerDetails,
@@ -695,16 +695,15 @@ function App() {
 
   if (showSorteo) {
     return (
-      <SorteoPage
+      <RaffleProjectorPage
         logoUrl={logoUrl}
         onBackToAdmin={handleOpenAdmin}
-        onBackToSite={handleCloseAdmin}
       />
     )
   }
 
   if (showAdmin) {
-    return <AdminPage logoUrl={logoUrl} onBack={handleCloseAdmin} onOpenSorteo={handleOpenSorteo} />
+    return <AdminPage logoUrl={logoUrl} onBack={handleCloseAdmin} onOpenProjector={handleOpenSorteo} />
   }
 
   return (
